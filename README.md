@@ -123,6 +123,11 @@ Why I built it and how the performance work went:
   up for the top level. Below each open group's last row sits a thin gap: drop the row past it to
   leave the group. Where several groups end together, each gap below steps out one more level.
   At a group's last row the pointer's X position still works too: drag left to land one level out.
+  Drop a row or a whole group right under a group's title to put it inside that group: this
+  works whatever the pointer's X position and for a group with no rows yet. A dragged group
+  lights up the group it would go into. Under a collapsed group's title the slot keeps its
+  reorder meaning, so collapsed groups stay reorderable; set `dropIntoCollapsed` in `SETTINGS`
+  to make it go into the collapsed group instead (it opens so you see the result).
 - **Bulk close is one step.** Closing several workspaces hides them all at once. Until cmux has
   closed every one, a spinner shows in the top bar and the list stays still and dimmed, ignoring
   clicks and drags, so rows never vanish one by one or jump. If the open workspace is among
