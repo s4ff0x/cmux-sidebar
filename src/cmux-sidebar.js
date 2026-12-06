@@ -30,6 +30,8 @@ const SETTINGS = {
   settingsPage: false,
   // "2 running  1 waiting" on each group header, over its whole subtree, collapsed too.
   groupActivity: false,
+  // A session's subagents as a small tree under its workspace row (the most recent few).
+  subagentTree: false,
 };
 
 // --- change-only data ------------------------------------------------------------
@@ -975,6 +977,39 @@ function keyed(entries) {
   return entries;
 }
 
+// With SETTINGS.subagentTree, a session's subagents (cmux's agents[].children: Claude Code
+// Agent/Task runs, omp/pi subagents) list as a small tree under its workspace row. Each is its
+// own fixed entry in the flat list, so a row without subagents costs nothing. Only the ids live
+// here, so the list changes when a subagent appears or is pruned, never on its running state or
+// elapsed time. Off, nothing is computed: no memo, no entries.
+const SUB_MAX = 4;
+const NO_SUBAGENTS = {};
+const subagentIds = !SETTINGS.subagentTree ? () => NO_SUBAGENTS : memoJSON(() => {
+  const out = {};
+  for (const w of data.workspaces() ?? []) {
+    const ids = (w.agents ?? []).flatMap((a) => (a.children ?? []).map((c) => c.id));
+    if (ids.length) out[w.id] = ids.slice(-SUB_MAX); // the most recent ones
+  }
+  return out;
+});
+
+// A workspace entry followed by its subagents' entries, which share its level and group.
+function pushWithSubagents(out, entry) {
+  out.push(entry);
+  if (!SETTINGS.subagentTree) return;
+  const ids = subagentIds()[entry.wsId] ?? [];
+  ids.forEach((childId, i) => out.push({
+    kind: "sub",
+    id: "sub:" + entry.wsId + ":" + childId,
+    wsId: entry.wsId,
+    childId,
+    last: i === ids.length - 1,
+    depth: entry.depth,
+    container: entry.container,
+    collapsedUnder: entry.collapsedUnder,
+  }));
+}
+
 function wsEntry(id, editing, depth, container, crumb, collapsedUnder = null) {
   return {
     kind: "ws",
@@ -1017,7 +1052,7 @@ const flatEntries = memoJSON(() => {
       // flattened under the header (and only those the filters let through).
       for (const w of descendantsOf(node)) {
         if (isActiveId(w.id) && !hidden(w.id)) {
-          out.push(wsEntry(w.id, editing, node.depth + 1, w.group, breadcrumb(w, node), node.key));
+          pushWithSubagents(out, wsEntry(w.id, editing, node.depth + 1, w.group, breadcrumb(w, node), node.key));
         }
       }
       return;
@@ -1025,7 +1060,7 @@ const flatEntries = memoJSON(() => {
     const start = out.length;
     for (const item of node.items) {
       if (!item.ws) emit(item.node, out);
-      else if (!hidden(item.ws.id)) out.push(wsEntry(item.ws.id, editing, node.depth + 1, node.group.id, ""));
+      else if (!hidden(item.ws.id)) pushWithSubagents(out, wsEntry(item.ws.id, editing, node.depth + 1, node.group.id, ""));
     }
     // The group's end: a thin slot at its parent's level, so a row dragged
     // just below the group's last row leaves it. A run of ends steps out one
@@ -1040,7 +1075,7 @@ const flatEntries = memoJSON(() => {
   for (const item of t.root.items) {
     if (item.ws) {
       if (hidden(item.ws.id)) continue;
-      (item.ws.pinned ? pinned : rest).push(wsEntry(item.ws.id, editing, 0, null, ""));
+      pushWithSubagents(item.ws.pinned ? pinned : rest, wsEntry(item.ws.id, editing, 0, null, ""));
     } else {
       emit(item.node, item.node.group && item.node.group.pinned ? pinned : rest);
     }
@@ -1396,7 +1431,7 @@ function moveGroup(id, index, side) {
     const next = entries[index];
     if (next && own.has(next.id)) return;
     if (!next) parent = root;
-    else parent = next.kind === "ws" ? rowLevel(next) : nodeByKey(next.nodeKey).parent;
+    else parent = next.kind === "ws" || next.kind === "sub" ? rowLevel(next) : nodeByKey(next.nodeKey).parent;
   } else {
     const prev = entries[index - 1];
     if (prev && own.has(prev.id)) return;
@@ -1424,7 +1459,7 @@ function moveGroup(id, index, side) {
   // no tab position. A header whose first tab is in the moving subtree (a
   // virtual ancestor of the dragged group) can't anchor it.
   const next = entries.slice(index).find((e) =>
-    e.kind !== "end" && !own.has(e.id) && !e.collapsedUnder && !(e.kind === "header" && moving.has(e.refId)));
+    e.kind !== "end" && e.kind !== "sub" && !own.has(e.id) && !e.collapsedUnder && !(e.kind === "header" && moving.has(e.refId)));
   const nextId = next ? (next.kind === "header" ? next.refId : next.wsId) : null;
   let insertAt = nextId ? rest.findIndex((w) => w.id === nextId) : rest.length;
   if (insertAt < 0) insertAt = rest.length;
@@ -1839,12 +1874,51 @@ function groupEditRow(entry, e) {
     .fixed();
 }
 
+// A subagent under its session's row: an orange dot and the elapsed time while it runs, a
+// green check once it settles, until cmux prunes it. Fixed: it can't be dragged, and its
+// margin matches its workspace's so it opens no nesting level of its own.
+function subagentRow(entry, e) {
+  const { wsId, childId } = entry; // stable per key
+  const child = memoJSON(() => {
+    for (const a of wsSig(wsId)()?.agents ?? []) {
+      for (const c of a.children ?? []) {
+        if (c.id === childId) return { label: c.label || "Subagent", running: !!c.running, start: c.startedEpoch ?? 0, end: c.endedEpoch ?? 0 };
+      }
+    }
+    return null;
+  });
+  const glyph = memoJSON(() => [child()?.running ? "run" : "done"]);
+  const elapsed = memo(() => {
+    const c = child();
+    if (!c || !c.start) return "";
+    const secs = Math.max(0, (c.running ? data.clock()?.epoch ?? c.start : c.end || c.start) - c.start);
+    const m = Math.floor(secs / 60);
+    return m < 1 ? "<1m" : m < 60 ? m + "m" : Math.floor(m / 60) + "h" + String(m % 60).padStart(2, "0");
+  });
+  return HStack({ spacing: 5 }, [
+    Text(memo(() => (e().last ? "└" : "├"))).font(11).color("tertiary").frame({ width: 10 }),
+    ForEach({ items: glyph, key: (k) => k }, (_, k) =>
+      (k === "run"
+        ? Circle({ size: 6 }).fill(WORKING_ORANGE).frame({ width: 10 })
+        : Image("checkmark").font(8).weight("bold").color(FINISHED_GREEN).frame({ width: 10 }))),
+    Text(memo(() => child()?.label ?? "")).font(11).color("secondary").lineLimit(1).truncation("tail"),
+    Spacer(),
+    Text(elapsed).font(10).monospaced().color("tertiary").fixedSize(),
+  ])
+    .paddingLeading(2 + ROW_DOT_SLOT)
+    .paddingTrailing(10)
+    .marginLeading(memo(() => e().depth * INDENT))
+    .frame({ maxWidth: "infinity" })
+    .fixed();
+}
+
 // The row template. The entry comes from entryByKey: kind, ids,
 // and editing are stable per key, and reading `e()` here would subscribe the
 // whole list to this row.
 function entryRow(e, key) {
   const entry = entryByKey.get(key);
   if (entry.kind === "header") return entry.editing ? groupEditRow(entry, e) : groupHeader(entry, e);
+  if (entry.kind === "sub") return subagentRow(entry, e);
   // A group's end: empty, so nothing grabs it; its margin is the level a
   // row dropped there takes (the host reads nesting from marginLeading).
   if (entry.kind === "end") return Spacer().frame({ height: GROUP_END_HEIGHT }).marginLeading(memo(() => e().depth * INDENT));

@@ -49,6 +49,13 @@ Why I built it and how the performance work went:
   (below) shows `2 running` and `1 waiting` at the right of each group header: workspaces with a
   working agent and workspaces whose agent needs input, over the group's whole subtree, also
   while it is collapsed. Nothing shows for a quiet group.
+- **Subagent tree (optional, off by default).** `subagentTree: true` in **Settings** (below)
+  lists a session's subagents (cmux's `agents[].children`: Claude Code Agent/Task runs, omp and
+  Pi subagents) under its workspace row, up to the 4 most recent: an orange dot and the elapsed
+  time while one runs, a green check once it settles, until cmux prunes it. They are fixed rows
+  of their own in the list; while the setting is off nothing is computed or mounted for them.
+  cmux learns about Claude Code subagents from its hooks, so a background subagent
+  (`run_in_background`) shows as settled as soon as its launch returns.
 - **Row titles follow the agent's pane.** cmux names a workspace after its focused pane, so a
   split with a shell, a dev server or a file viewer in front hides the title the agent
   generates. The row shows the agent pane's title instead while the focused pane hosts no agent.
